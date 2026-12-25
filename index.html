@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>매매 타이밍</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#17212b;--sub:#66727f;--line:#d8dee5;--up:#d92d3a;--down:#1f5fd1;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10161d;--card:#1a232d;--ink:#eef2f6;--sub:#9aa7b4;--line:#303c49;--up:#ff6b73;--down:#6ea2ff;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:520px;padding:16px;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+h1{font-size:24px;margin:4px 0 14px}
+input,button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.row{display:flex;gap:8px;margin-bottom:8px}.row input{flex:1;min-width:0}
+#chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}
+#chips button.on{background:var(--ink);color:var(--bg)}
+section{background:var(--card);border-radius:16px;padding:18px;margin-bottom:12px}
+#verdict{font-size:30px;font-weight:800;margin:6px 0}
+.sub{color:var(--sub);font-size:13px}
+dl{display:grid;grid-template-columns:1fr auto;gap:10px;margin:0}
+dt{color:var(--sub)}dd{margin:0;text-align:right;font-weight:700}
+svg{width:100%;height:160px}
+</style>
+</head>
+<body>
+<h1>주식 매매 타이밍</h1>
+<div class="row" id="keyrow"><input id="key" type="password" placeholder="Twelve Data API 키"><button id="save">저장</button></div>
+<div class="row"><input id="sym" placeholder="미국 티커 (예: AAPL)"><button id="add">추가</button></div>
+<div id="chips"></div>
+<section><div id="price" class="sub">API 키를 저장하면 시세를 불러옵니다.</div><div id="verdict">대기</div><div id="why" class="sub"></div></section>
+<section><dl id="levels"></dl></section>
+<section><svg id="chart" viewBox="0 0 300 160" preserveAspectRatio="none"></svg><div class="sub">최근 100일 종가(진한 선)와 20일선(흐린 선)</div></section>
+<div class="row"><button id="now">새로고침</button><select id="auto"><option value="0">자동 끔</option><option value="120">2분마다</option><option value="300">5분마다</option></select></div>
+<p class="sub">단순 지표 계산 결과이며 투자 권유가 아닙니다. 매매 판단과 책임은 본인에게 있습니다.</p>
+<script>
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let key=load('key',''),list=load('list',['GOOGL','NVDA','AAPL','MSFT']),cur=list[0]||'AAPL',timer,seq=0;
+const avg=a=>a.reduce((s,x)=>s+x,0)/a.length;
+const usd=x=>'$'+x.toFixed(2);
+
+function chips(){
+  $('chips').innerHTML='';
+  list.forEach(s=>{
+    const b=document.createElement('button');
+    b.textContent=s;b.className=s===cur?'on':'';
+    b.onclick=()=>{cur=s;chips();run()};
+    $('chips').append(b);
+  });
+  if(list.length>1){
+    const x=document.createElement('button');
+    x.textContent='현재 종목 삭제';
+    x.onclick=()=>{list=list.filter(s=>s!==cur);cur=list[0];save('list',list);chips();run()};
+    $('chips').append(x);
+  }
+}
+function clear(msg){
+  $('price').textContent=msg;$('verdict').textContent='대기';
+  $('why').textContent='';$('levels').innerHTML='';$('chart').innerHTML='';
+}
+async function run(){
+  if(!key)return;
+  const id=++seq,s=cur;
+  clear(s+' 불러오는 중');
+  try{
+    const r=await fetch(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(s)}&interval=1day&outputsize=220&apikey=${encodeURIComponent(key)}`);
+    const j=await r.json();
+    if(id!==seq)return;
+    if(!j.values)throw Error(j.message||'데이터 없음');
+    const v=j.values.slice().reverse(),c=v.map(d=>+d.close);
+    if(c.length<101)throw Error('상장 기간이 짧아 계산할 수 없습니다');
+    draw(s,v,c);
+  }catch(e){if(id===seq)clear('불러오지 못했습니다: '+e.message)}
+}
+function draw(s,v,c){
+  const n=c.length,p=c[n-1],prev=c[n-2],chg=(p/prev-1)*100;
+  const ma=(k,i=n)=>avg(c.slice(i-k,i));
+  const m20=ma(20),m50=ma(50),m100=ma(100);
+  let g=0,l=0;
+  for(let i=1;i<n;i++){
+    const d=c[i]-c[i-1],w=i<=14?i:14;
+    g+=(Math.max(d,0)-g)/w;l+=(Math.max(-d,0)-l)/w;
+  }
+  const rsi=g+l?100*g/(g+l):50;
+  const atr=avg(v.slice(-14).map((d,i)=>{const pc=c[n-15+i];return Math.max(d.high-d.low,Math.abs(d.high-pc),Math.abs(d.low-pc))}));
+  const tests=[['20일선 위',p>m20],['50일선 위',p>m50],['100일선 위',p>m100],['RSI 40~70',rsi>=40&&rsi<=70]];
+  const score=tests.filter(t=>t[1]).length*25;
+  $('price').innerHTML=`${s.replace(/[<>&]/g,'')} ${usd(p)} <b style="color:var(--${chg<0?'down':'up'})">${chg>0?'+':''}${chg.toFixed(2)}%</b> (${v[n-1].datetime})`;
+  $('verdict').textContent=`${score>=75?'매수 검토':score>=50?'관망':'현금 보유'} ${score}점`;
+  $('why').textContent=tests.map(t=>`${t[0]} ${t[1]?'충족':'미달'}`).join(', ');
+  const entry=Math.min(p,m20);
+  $('levels').innerHTML=[['진입 참고가',usd(entry)],['손절 참고가',usd(entry-2*atr)],['목표 참고가',usd(entry+3*atr)],['100일선',usd(m100)],['RSI (14)',rsi.toFixed(1)],['하루 평균 변동폭',(atr/p*100).toFixed(1)+'%']].map(a=>`<dt>${a[0]}</dt><dd>${a[1]}</dd>`).join('');
+  const k=Math.min(100,n-19),a=c.slice(-k),b=a.map((_,i)=>ma(20,n-k+i+1));
+  const all=a.concat(b),lo=Math.min(...all),hi=Math.max(...all);
+  const line=(d,o)=>`<polyline fill="none" stroke="currentColor" stroke-width="2" opacity="${o}" points="${d.map((y,i)=>`${i/(k-1)*300},${155-(y-lo)/(hi-lo||1)*150}`).join(' ')}"/>`;
+  $('chart').innerHTML=line(b,.35)+line(a,1);
+}
+$('save').onclick=()=>{key=$('key').value.trim();save('key',key);$('keyrow').hidden=!!key;run()};
+$('add').onclick=()=>{
+  const s=$('sym').value.trim().toUpperCase();
+  if(!/^[A-Z.\-]{1,8}$/.test(s))return;
+  if(!list.includes(s))list.push(s);
+  cur=s;$('sym').value='';save('list',list);chips();run();
+};
+$('now').onclick=run;
+$('auto').onchange=e=>{clearInterval(timer);const t=+e.target.value;if(t)timer=setInterval(run,t*1000)};
+$('keyrow').hidden=!!key;
+if(key){const b=document.createElement('button');b.textContent='API 키 다시 입력';b.onclick=()=>$('keyrow').hidden=false;document.body.append(b)}
+chips();run();
+</script>
+</body>
+</html>
